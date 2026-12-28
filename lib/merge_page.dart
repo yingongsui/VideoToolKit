@@ -425,27 +425,15 @@ class _MergePageState extends State<MergePage> {
                                   ),
                         child: Stack(
                           children: [
-                            // Layout-driven background progress fill (avoids Linux Skia
-                            // duplicate-stop LinearGradient rendering glitches).
+                            // Layout-driven solid background progress fill.
                             if ((isMerging || hasMerged) && clampedProgress > 0.0)
                               Positioned.fill(
                                 child: FractionallySizedBox(
                                   alignment: Alignment.centerLeft,
                                   widthFactor: clampedProgress,
-                                  child: DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(
-                                        colors: [
-                                          colorScheme.primary.withValues(
-                                            alpha: isDarkMode ? 0.28 : 0.22,
-                                          ),
-                                          colorScheme.secondary.withValues(
-                                            alpha: isDarkMode ? 0.16 : 0.12,
-                                          ),
-                                        ],
-                                        begin: Alignment.centerLeft,
-                                        end: Alignment.centerRight,
-                                      ),
+                                  child: ColoredBox(
+                                    color: colorScheme.primary.withValues(
+                                      alpha: isDarkMode ? 0.22 : 0.16,
                                     ),
                                   ),
                                 ),
