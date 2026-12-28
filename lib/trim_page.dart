@@ -39,6 +39,9 @@ class _TrimPageState extends State<TrimPage> {
   // Which boundary is currently focused in Fine Frame zoom slider (true = IN, false = OUT).
   bool _fineEditingStart = true;
 
+  // Stable anchor frame for the Fine Frame ±5s slider window so dragging does not recenter mid-drag.
+  int _fineWindowCenterFrame = 0;
+
   VideoMetadata? _metadata;
   double _durationSeconds = 60.0;
   double _fps = 30.0;
@@ -118,6 +121,7 @@ class _TrimPageState extends State<TrimPage> {
       _totalFrames = math.max(1, parsedFrames);
       _startSeconds = 0.0;
       _endSeconds = parsedDuration;
+      _fineWindowCenterFrame = 0;
       _syncControllers();
     });
 
@@ -396,6 +400,7 @@ class _TrimPageState extends State<TrimPage> {
       endSeconds: _endSeconds,
       frameAccurate: _frameAccurateExport,
       totalClipFrames: _clipFrames,
+      totalDurationSeconds: _clipDuration,
       onProgressFrames: (frame) {
         if (mounted) {
           setState(() => _currentTrimFrame = frame);
@@ -518,6 +523,10 @@ class _TrimPageState extends State<TrimPage> {
                             next == TrimSelectionMode.fineFrame;
                         _snapToKeyframe =
                             next == TrimSelectionMode.coarseTime;
+                        if (next == TrimSelectionMode.fineFrame) {
+                          _fineWindowCenterFrame =
+                              _fineEditingStart ? _startFrame : _endFrame;
+                        }
                       });
                     },
             ),
@@ -651,7 +660,10 @@ class _TrimPageState extends State<TrimPage> {
                 _mode == TrimSelectionMode.fineFrame && _fineEditingStart,
             colorScheme: colorScheme,
             isDark: isDark,
-            onTap: () => setState(() => _fineEditingStart = true),
+            onTap: () => setState(() {
+              _fineEditingStart = true;
+              _fineWindowCenterFrame = _startFrame;
+            }),
           ),
         ),
         const SizedBox(width: 14),
@@ -665,7 +677,10 @@ class _TrimPageState extends State<TrimPage> {
                 _mode == TrimSelectionMode.fineFrame && !_fineEditingStart,
             colorScheme: colorScheme,
             isDark: isDark,
-            onTap: () => setState(() => _fineEditingStart = false),
+            onTap: () => setState(() {
+              _fineEditingStart = false;
+              _fineWindowCenterFrame = _endFrame;
+            }),
           ),
         ),
       ],
@@ -963,10 +978,15 @@ class _TrimPageState extends State<TrimPage> {
   /// Panel 2: Fine Selection by Frame (Frame steppers + zoomed frame scrubber).
   Widget _buildFineFramePanel(ColorScheme colorScheme) {
     final activeFrame = _fineEditingStart ? _startFrame : _endFrame;
-    // Zoom window: +/- 5 seconds around the active frame.
+    // Zoom window: +/- 5 seconds anchored at _fineWindowCenterFrame so the thumb
+    // glides smoothly across the full track while dragging, then recenters on release.
     final windowRadius = (_fps * 5).round();
-    final windowMin = math.max(0, activeFrame - windowRadius);
-    final windowMax = math.min(_totalFrames, activeFrame + windowRadius);
+    int center = _fineWindowCenterFrame;
+    if ((activeFrame - center).abs() > windowRadius) {
+      center = activeFrame;
+    }
+    final windowMin = math.max(0, center - windowRadius);
+    final windowMax = math.min(_totalFrames, center + windowRadius);
     final safeMax = windowMax > windowMin ? windowMax : windowMin + 1;
 
     return Column(
@@ -1000,13 +1020,19 @@ class _TrimPageState extends State<TrimPage> {
             ChoiceChip(
               label: Text("Zoom IN (Frame #$_startFrame)"),
               selected: _fineEditingStart,
-              onSelected: (_) => setState(() => _fineEditingStart = true),
+              onSelected: (_) => setState(() {
+                _fineEditingStart = true;
+                _fineWindowCenterFrame = _startFrame;
+              }),
             ),
             const SizedBox(width: 8),
             ChoiceChip(
               label: Text("Zoom OUT (Frame #$_endFrame)"),
               selected: !_fineEditingStart,
-              onSelected: (_) => setState(() => _fineEditingStart = false),
+              onSelected: (_) => setState(() {
+                _fineEditingStart = false;
+                _fineWindowCenterFrame = _endFrame;
+              }),
             ),
             const Spacer(),
             Text(
@@ -1034,6 +1060,11 @@ class _TrimPageState extends State<TrimPage> {
                   } else {
                     _setEndSeconds(frame / _fps);
                   }
+                },
+          onChangeEnd: _isTrimming
+              ? null
+              : (val) {
+                  setState(() => _fineWindowCenterFrame = val.round());
                 },
         ),
         const SizedBox(height: 6),

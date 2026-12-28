@@ -207,6 +207,7 @@ class VideoService {
   static Future<String?> mergeVideosDirectly({
     required List<String> filePaths,
     required int totalFrames,
+    double totalDurationSeconds = 0.0,
     required String outputPath,
     required Function(int) onProgressFrames,
     required Function(String) onLogReceived,
@@ -236,6 +237,7 @@ class VideoService {
     required double endSeconds,
     required bool frameAccurate,
     required int totalClipFrames,
+    double totalDurationSeconds = 0.0,
     required Function(int) onProgressFrames,
     required Function(String) onLogReceived,
   }) async {

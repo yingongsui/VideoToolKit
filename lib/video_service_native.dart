@@ -495,6 +495,7 @@ class VideoService {
   static Future<String?> mergeVideosDirectly({
     required List<String> filePaths,
     required int totalFrames,
+    double totalDurationSeconds = 0.0,
     required String outputPath,
     required Function(int) onProgressFrames,
     required Function(String) onLogReceived,
@@ -528,6 +529,7 @@ class VideoService {
     final success = await _executeWithProgress(
       args: args,
       totalFrames: totalFrames,
+      totalDurationSeconds: totalDurationSeconds,
       onProgressFrames: onProgressFrames,
       onLogReceived: onLogReceived,
     );
@@ -548,13 +550,17 @@ class VideoService {
     required double endSeconds,
     required bool frameAccurate,
     required int totalClipFrames,
+    double totalDurationSeconds = 0.0,
     required Function(int) onProgressFrames,
     required Function(String) onLogReceived,
   }) async {
     if (endSeconds <= startSeconds) return null;
 
+    final clipDuration = endSeconds - startSeconds;
+    final effectiveDuration =
+        totalDurationSeconds > 0 ? totalDurationSeconds : clipDuration;
     final startStr = formatTimecode(startSeconds);
-    final durationStr = formatTimecode(endSeconds - startSeconds);
+    final durationStr = formatTimecode(clipDuration);
 
     final args = frameAccurate
         ? <String>[
@@ -591,6 +597,7 @@ class VideoService {
     final success = await _executeWithProgress(
       args: args,
       totalFrames: totalClipFrames,
+      totalDurationSeconds: effectiveDuration,
       onProgressFrames: onProgressFrames,
       onLogReceived: onLogReceived,
     );
@@ -624,28 +631,95 @@ class VideoService {
   static Future<bool> _executeWithProgress({
     required List<String> args,
     required int totalFrames,
+    required double totalDurationSeconds,
     required Function(int) onProgressFrames,
     required Function(String) onLogReceived,
   }) async {
-    if (Platform.isLinux) {
-      final process = await Process.start('ffmpeg', args);
-      _activeCliProcess = process;
-      final frameRegex = RegExp(r'frame=\s*(\d+)');
+    int lastReportedFrame = 0;
 
-      final sub = process.stderr
-          .transform(utf8.decoder)
+    void emitProgress({int? frame, double? outTimeSec}) {
+      int candidate = frame ?? 0;
+      if (outTimeSec != null &&
+          outTimeSec > 0 &&
+          totalDurationSeconds > 0 &&
+          totalFrames > 0) {
+        final byTime =
+            ((outTimeSec / totalDurationSeconds) * totalFrames).round();
+        if (byTime > candidate) candidate = byTime;
+      }
+      if (candidate > lastReportedFrame) {
+        lastReportedFrame = candidate;
+        onProgressFrames(candidate);
+      }
+    }
+
+    if (Platform.isLinux) {
+      // Inject machine-readable newline-delimited progress on stdout (-progress pipe:1)
+      // so -c copy jobs (which often omit frame=) still update progress smoothly via out_time_us.
+      final cliArgs = <String>[
+        '-progress',
+        'pipe:1',
+        '-stats_period',
+        '0.25',
+        ...args,
+      ];
+      final process = await Process.start('ffmpeg', cliArgs);
+      _activeCliProcess = process;
+
+      final frameRegex = RegExp(r'frame=\s*(\d+)');
+      final timeRegex = RegExp(r'time=(\d+:\d+:\d+(?:\.\d+)?)');
+
+      // Drain stdout for structured -progress key=value updates.
+      final stdoutSub = process.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter())
-          .listen((line) {
-        onLogReceived(line);
-        final match = frameRegex.firstMatch(line);
-        if (match != null) {
-          final frame = int.tryParse(match.group(1) ?? '');
-          if (frame != null && frame > 0) onProgressFrames(frame);
-        }
-      });
+          .listen(
+        (line) {
+          final eq = line.indexOf('=');
+          if (eq <= 0) return;
+          final key = line.substring(0, eq).trim();
+          final val = line.substring(eq + 1).trim();
+          if (key == 'frame') {
+            final f = int.tryParse(val);
+            if (f != null && f > 0) emitProgress(frame: f);
+          } else if (key == 'out_time_us' || key == 'out_time_ms') {
+            // Note: FFmpeg historically outputs microseconds for both out_time_us and out_time_ms.
+            final us = int.tryParse(val);
+            if (us != null && us > 0) {
+              emitProgress(outTimeSec: us / 1000000.0);
+            }
+          } else if (key == 'out_time') {
+            final sec = parseTimecode(val);
+            if (sec != null && sec > 0) emitProgress(outTimeSec: sec);
+          }
+        },
+        onError: (_) {},
+      );
+
+      // Drain stderr for console logs and secondary frame/time parsing (allowMalformed prevents
+      // non-UTF8 metadata bytes from killing the stream subscription).
+      final stderrSub = process.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter())
+          .listen(
+        (line) {
+          if (line.trim().isEmpty) return;
+          onLogReceived(line);
+          final fMatch = frameRegex.firstMatch(line);
+          final frame =
+              fMatch != null ? int.tryParse(fMatch.group(1) ?? '') : null;
+          final tMatch = timeRegex.firstMatch(line);
+          final sec = tMatch != null ? parseTimecode(tMatch.group(1)!) : null;
+          if ((frame != null && frame > 0) || (sec != null && sec > 0)) {
+            emitProgress(frame: frame, outTimeSec: sec);
+          }
+        },
+        onError: (_) {},
+      );
 
       final exitCode = await process.exitCode;
-      await sub.cancel();
+      await stdoutSub.cancel();
+      await stderrSub.cancel();
       _activeCliProcess = null;
 
       if (exitCode == 0) {
@@ -657,7 +731,11 @@ class VideoService {
 
     FFmpegKitConfig.enableStatisticsCallback((statistics) {
       final frame = statistics.getVideoFrameNumber();
-      if (frame > 0) onProgressFrames(frame);
+      final timeMs = statistics.getTime();
+      emitProgress(
+        frame: frame > 0 ? frame : null,
+        outTimeSec: timeMs > 0 ? timeMs / 1000.0 : null,
+      );
     });
 
     FFmpegKitConfig.enableLogCallback((log) {

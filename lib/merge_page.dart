@@ -722,11 +722,13 @@ class _MergePageState extends State<MergePage> {
         "$finalOutputDirPath/${firstFileName}_merged.mp4";
 
     int currentOffsetFrames = 0;
+    double totalDurationSeconds = 0.0;
     for (var item in videoItems) {
       item.startFrame = currentOffsetFrames;
       int itemFrames = item.metadata?.totalFrames ?? 0;
       item.endFrame = currentOffsetFrames + itemFrames;
       currentOffsetFrames = item.endFrame;
+      totalDurationSeconds += item.metadata?.durationSeconds ?? 0.0;
     }
 
     int totalFrames = currentOffsetFrames;
@@ -745,6 +747,7 @@ class _MergePageState extends State<MergePage> {
     String? outputPath = await VideoService.mergeVideosDirectly(
       filePaths: paths,
       totalFrames: totalFrames,
+      totalDurationSeconds: totalDurationSeconds,
       outputPath: computedOutPath,
       onProgressFrames: (currentFrame) {
         if (mounted) {
