@@ -390,9 +390,11 @@ class _MergePageState extends State<MergePage> {
                         }
                       }
 
+                      final double clampedProgress =
+                          localProgress.clamp(0.0, 1.0);
                       final bool isActiveSlot = isMerging &&
-                          localProgress > 0.0 &&
-                          localProgress < 1.0;
+                          clampedProgress > 0.0 &&
+                          clampedProgress < 1.0;
 
                       return Card(
                         key: ValueKey(item.path),
@@ -421,40 +423,41 @@ class _MergePageState extends State<MergePage> {
                                 : RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(12),
                                   ),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            gradient:
-                                (isMerging || hasMerged) && localProgress > 0.0
-                                    ? LinearGradient(
+                        child: Stack(
+                          children: [
+                            // Layout-driven background progress fill (avoids Linux Skia
+                            // duplicate-stop LinearGradient rendering glitches).
+                            if ((isMerging || hasMerged) && clampedProgress > 0.0)
+                              Positioned.fill(
+                                child: FractionallySizedBox(
+                                  alignment: Alignment.centerLeft,
+                                  widthFactor: clampedProgress,
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      gradient: LinearGradient(
                                         colors: [
                                           colorScheme.primary.withValues(
-                                            alpha: isDarkMode ? 0.25 : 0.20,
+                                            alpha: isDarkMode ? 0.28 : 0.22,
                                           ),
                                           colorScheme.secondary.withValues(
-                                            alpha: isDarkMode ? 0.15 : 0.10,
+                                            alpha: isDarkMode ? 0.16 : 0.12,
                                           ),
-                                          Colors.transparent,
-                                        ],
-                                        stops: [
-                                          localProgress - 0.03 < 0
-                                              ? 0
-                                              : localProgress - 0.03,
-                                          localProgress,
-                                          localProgress,
                                         ],
                                         begin: Alignment.centerLeft,
                                         end: Alignment.centerRight,
-                                      )
-                                    : null,
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              ListTile(
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 8,
+                                      ),
+                                    ),
+                                  ),
                                 ),
+                              ),
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ListTile(
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 8,
+                                  ),
                             leading: item.thumbPath != null
                                 ? ClipRRect(
                                     borderRadius: BorderRadius.circular(6),
@@ -613,15 +616,16 @@ class _MergePageState extends State<MergePage> {
                               ),
                               if (isMerging || hasMerged)
                                 LinearProgressIndicator(
-                                  value: localProgress.clamp(0.0, 1.0),
+                                  value: clampedProgress,
                                   minHeight: 3,
                                   backgroundColor:
                                       colorScheme.primary.withValues(alpha: 0.12),
                                 ),
                             ],
                           ),
-                        ),
-                      );
+                        ],
+                      ),
+                    );
                     },
                   ),
           ),
