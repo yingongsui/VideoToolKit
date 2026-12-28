@@ -32,10 +32,13 @@ class _MergePageState extends State<MergePage> {
   Timer? _timer;
   int _mergeSeconds = 0;
   int _currentGlobalFrame = 0;
+  int _totalMergeFrames = 0;
 
   String _currentCommand = "";
   final List<String> _consoleLogs = [];
   final ScrollController _consoleScrollController = ScrollController();
+  DateTime _lastLogRefresh = DateTime.fromMillisecondsSinceEpoch(0);
+  static const int _maxConsoleLines = 300;
 
   // Custom output directory; defaults to the first video's parent folder when null.
   String? _customTargetFolder;
@@ -166,13 +169,27 @@ class _MergePageState extends State<MergePage> {
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_consoleScrollController.hasClients) {
-        _consoleScrollController.animateTo(
+        _consoleScrollController.jumpTo(
           _consoleScrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 100),
-          curve: Curves.easeOut,
         );
       }
     });
+  }
+
+  void _appendConsoleLog(String logLine) {
+    _consoleLogs.add(logLine);
+    if (_consoleLogs.length > _maxConsoleLines) {
+      _consoleLogs.removeRange(0, _consoleLogs.length - _maxConsoleLines);
+    }
+    // Throttle UI rebuilds so rapid FFmpeg warning bursts never stall rendering.
+    final now = DateTime.now();
+    if (now.difference(_lastLogRefresh).inMilliseconds >= 100) {
+      _lastLogRefresh = now;
+      if (mounted) {
+        setState(() {});
+        _scrollToBottom();
+      }
+    }
   }
 
   /// Builds a compact badge chip for video stream metadata.
@@ -430,11 +447,14 @@ class _MergePageState extends State<MergePage> {
                                       )
                                     : null,
                           ),
-                          child: ListTile(
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 8,
-                            ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ListTile(
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 8,
+                                ),
                             leading: item.thumbPath != null
                                 ? ClipRRect(
                                     borderRadius: BorderRadius.circular(6),
@@ -590,12 +610,82 @@ class _MergePageState extends State<MergePage> {
                                       ),
                                     ],
                                   ),
+                              ),
+                              if (isMerging || hasMerged)
+                                LinearProgressIndicator(
+                                  value: localProgress.clamp(0.0, 1.0),
+                                  minHeight: 3,
+                                  backgroundColor:
+                                      colorScheme.primary.withValues(alpha: 0.12),
+                                ),
+                            ],
                           ),
                         ),
                       );
                     },
                   ),
           ),
+
+          // Dedicated global merge progress bar (stays visible regardless of list scroll)
+          if (isMerging || hasMerged)
+            Builder(
+              builder: (context) {
+                final double globalProgress = hasMerged
+                    ? 1.0
+                    : (_totalMergeFrames > 0
+                        ? (_currentGlobalFrame / _totalMergeFrames)
+                            .clamp(0.0, 1.0)
+                        : 0.0);
+                final bool isFinalizing =
+                    isMerging && _totalMergeFrames > 0 && globalProgress >= 0.99;
+                final bool isIndeterminate =
+                    isMerging && (_totalMergeFrames <= 0 || isFinalizing);
+
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 6, 14, 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            hasMerged
+                                ? "Merge complete (100%)"
+                                : isFinalizing
+                                    ? "Finalizing output file (flushing MP4 index)..."
+                                    : _totalMergeFrames > 0
+                                        ? "Merging: ${(globalProgress * 100).toStringAsFixed(0)}%  •  Frame $_currentGlobalFrame / $_totalMergeFrames"
+                                        : "Processing Frame: $_currentGlobalFrame",
+                            style: TextStyle(
+                              color: colorScheme.primary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Text(
+                            "Pass-Through Copy (-c copy)  •  ${_mergeSeconds}s",
+                            style: TextStyle(
+                              color: colorScheme.primary,
+                              fontSize: 11.5,
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: isIndeterminate ? null : globalProgress,
+                          minHeight: 6,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
 
           // Runtime console log panel
           if (videoItems.isNotEmpty)
@@ -606,28 +696,6 @@ class _MergePageState extends State<MergePage> {
               logs: _consoleLogs,
               scrollController: _consoleScrollController,
               margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            ),
-
-          if (isMerging)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    "Processing Stream Index Frame: $_currentGlobalFrame",
-                    style: TextStyle(
-                      color: colorScheme.primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  Text(
-                    "Mode: Pass-Through Copy (-c copy)",
-                    style: TextStyle(color: colorScheme.primary, fontSize: 12),
-                  ),
-                ],
-              ),
             ),
 
           // Bottom action bar
@@ -737,6 +805,7 @@ class _MergePageState extends State<MergePage> {
     setState(() {
       isMerging = true;
       _currentGlobalFrame = 0;
+      _totalMergeFrames = totalFrames;
       _currentCommand =
           "ffmpeg -f concat -safe 0 -i \$CACHE/$listFileName -c copy \"$computedOutPath\"";
     });
@@ -756,14 +825,7 @@ class _MergePageState extends State<MergePage> {
           });
         }
       },
-      onLogReceived: (logLine) {
-        if (mounted) {
-          setState(() {
-            _consoleLogs.add(logLine);
-          });
-          _scrollToBottom();
-        }
-      },
+      onLogReceived: _appendConsoleLog,
     );
 
     _stopTimer();

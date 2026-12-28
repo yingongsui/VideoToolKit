@@ -73,6 +73,8 @@ class _TrimPageState extends State<TrimPage> {
   Timer? _trimTimer;
   final List<String> _consoleLogs = [];
   final ScrollController _consoleScrollController = ScrollController();
+  DateTime _lastLogRefresh = DateTime.fromMillisecondsSinceEpoch(0);
+  static const int _maxConsoleLines = 300;
 
   @override
   void initState() {
@@ -407,8 +409,14 @@ class _TrimPageState extends State<TrimPage> {
         }
       },
       onLogReceived: (line) {
-        if (mounted) {
-          setState(() => _consoleLogs.add(line));
+        _consoleLogs.add(line);
+        if (_consoleLogs.length > _maxConsoleLines) {
+          _consoleLogs.removeRange(0, _consoleLogs.length - _maxConsoleLines);
+        }
+        final now = DateTime.now();
+        if (now.difference(_lastLogRefresh).inMilliseconds >= 100 && mounted) {
+          _lastLogRefresh = now;
+          setState(() {});
           _scrollLogsToBottom();
         }
       },
@@ -456,10 +464,8 @@ class _TrimPageState extends State<TrimPage> {
   void _scrollLogsToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_consoleScrollController.hasClients) {
-        _consoleScrollController.animateTo(
+        _consoleScrollController.jumpTo(
           _consoleScrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 100),
-          curve: Curves.easeOut,
         );
       }
     });

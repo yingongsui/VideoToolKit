@@ -387,8 +387,13 @@ class VideoService {
           videoProfile = _normalizeProfileName(vCodec, profile);
         }
 
-        final rawFps = (s['r_frame_rate'] ?? s['avg_frame_rate'])?.toString();
-        final parsedFps = _parseFrameRate(rawFps);
+        // Prefer avg_frame_rate for accurate totalFrames on VFR containers
+        // (r_frame_rate can report timebase like 1000/1 or 90000/1).
+        final avgFps = _parseFrameRate(s['avg_frame_rate']?.toString());
+        final realFps = _parseFrameRate(s['r_frame_rate']?.toString());
+        final parsedFps = (avgFps != null && avgFps > 0 && avgFps <= 240)
+            ? avgFps
+            : realFps;
         if (parsedFps != null) {
           fpsValue = parsedFps;
           fpsStr = formatFps(parsedFps);
@@ -656,11 +661,10 @@ class VideoService {
     if (Platform.isLinux) {
       // Inject machine-readable newline-delimited progress on stdout (-progress pipe:1)
       // so -c copy jobs (which often omit frame=) still update progress smoothly via out_time_us.
+      // Avoid -stats_period for compatibility with FFmpeg 4.x/5.x/6.x across Ubuntu versions.
       final cliArgs = <String>[
         '-progress',
         'pipe:1',
-        '-stats_period',
-        '0.25',
         ...args,
       ];
       final process = await Process.start('ffmpeg', cliArgs);
